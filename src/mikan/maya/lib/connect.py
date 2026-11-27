@@ -853,50 +853,63 @@ class ExpressionParser(_ExpressionParser):
 
         # -- addDoubleLinear
         nodes = self.get_nodes(mx.tAddDoubleLinear)
+        visited = set()
+
         for node in nodes:
-            outputs = list(node['o'].outputs())
-            if len(outputs) != 1:
-                continue
-            _node = outputs[0]
-            if _node not in nodes:
+            if node in visited:
                 continue
 
-            # get inputs
+            outputs = list(node['o'].outputs())
+            if len(outputs) != 1 or outputs[0] not in nodes:
+                continue
+
+            # trace downstream chain of consecutive addDoubleLinear nodes
+            chain = [node]
+            curr = outputs[0]
+            while curr in nodes and curr not in visited:
+                chain.append(curr)
+                visited.add(curr)
+                next_outputs = list(curr['o'].outputs())
+                if len(next_outputs) == 1 and next_outputs[0] in nodes:
+                    curr = next_outputs[0]
+                else:
+                    break
+            visited.add(node)
+
+            # collect external inputs across the chain
+            chain_set = set(chain)
             inputs = []
-            for _add in (node, _node):
+            for _add in chain:
                 for plug in (_add['input1'], _add['input2']):
                     _i = plug.input(plug=True)
                     if isinstance(_i, mx.Plug):
-                        if _i.node() != node:
+                        if _i.node() not in chain_set:
                             inputs.append(_i)
                         with mx.DGModifier() as md:
                             md.disconnect(_i, plug)
                     else:
-                        _i = plug.read()
-                        inputs.append(_i)
+                        inputs.append(plug.read())
 
-            # merge
+            # create merged blendWeighted node
             with mx.DGModifier() as md:
-                _add = md.create_node(mx.tBlendWeighted, name='_add#')
+                _bw = md.create_node(mx.tBlendWeighted, name='_add#')
 
             with mx.DGModifier() as md:
                 for i, v in enumerate(inputs):
                     if isinstance(v, mx.Plug):
-                        md.connect(v, _add['i'][i])
+                        md.connect(v, _bw['i'][i])
                     else:
-                        _add['i'][i] = v
+                        _bw['i'][i] = v
 
-            remove.append(node)
-            remove.append(_node)
-
-            # fix output
+            # rewire tail outputs
             with mx.DGModifier() as md:
-                for o in _node['o'].outputs(plugs=True):
-                    md.connect(_add['o'], o)
+                for o in chain[-1]['o'].outputs(plugs=True):
+                    md.connect(_bw['o'], o)
 
-            if isinstance(result, mx.Plug):
-                if result.path() == _node['o'].path():
-                    result = _add['o']
+            if isinstance(result, mx.Plug) and result.path() == chain[-1]['o'].path():
+                result = _bw['o']
+
+            remove.extend(chain)
 
         # -- multMatrix
         nodes = self.get_nodes(mx.tMultMatrix)
@@ -908,22 +921,34 @@ class ExpressionParser(_ExpressionParser):
             if _node not in nodes:
                 continue
 
-            # get inputs
-            inputs = []
-            for _mmx in (node, _node):
-                for i in _mmx['i'].array_indices:
-                    _i = _mmx['i'][i].input(plug=True)
-                    if isinstance(_i, mx.Plug):
-                        if _i.node() != node:
-                            inputs.append(_i)
-                        with mx.DGModifier() as md:
-                            md.disconnect(_i, _mmx['i'][i])
-                    else:
-                        _i = _mmx['i'][i].as_matrix()
-                        inputs.append(_i)
-                    _mmx['i'][i] = mx.Matrix4()
+            # collect upstream node inputs in order
+            sub_inputs = []
+            for i in node['i'].array_indices:
+                _i = node['i'][i].input(plug=True)
+                if isinstance(_i, mx.Plug):
+                    sub_inputs.append(_i)
+                    with mx.DGModifier() as md:
+                        md.disconnect(_i, node['i'][i])
+                else:
+                    sub_inputs.append(node['i'][i].as_matrix())
+                node['i'][i] = mx.Matrix4()
 
-            # merge
+            # rebuild target inputs preserving multiplication order
+            inputs = []
+            for i in _node['i'].array_indices:
+                _i = _node['i'][i].input(plug=True)
+                if isinstance(_i, mx.Plug):
+                    with mx.DGModifier() as md:
+                        md.disconnect(_i, _node['i'][i])
+                    if _i.node() == node:
+                        inputs.extend(sub_inputs)
+                    else:
+                        inputs.append(_i)
+                else:
+                    inputs.append(_node['i'][i].as_matrix())
+                _node['i'][i] = mx.Matrix4()
+
+            # apply merged inputs
             for i, v in enumerate(inputs):
                 if isinstance(v, mx.Plug):
                     with mx.DGModifier() as md:
@@ -943,32 +968,84 @@ class ExpressionParser(_ExpressionParser):
             if _node not in nodes:
                 continue
 
-            # get inputs
-            inputs = []
-            for _add in (node, _node):
-                for i in _add['i'].array_indices:
-                    _w = _add['i'][i]['w'].input(plug=True)
+            # skip merge if branch weight is dynamically driven
+            can_merge = True
+            branch_weights = {}
+            for i in _node['i'].array_indices:
+                _m = _node['i'][i]['m'].input(plug=True)
+                if isinstance(_m, mx.Plug) and _m.node() == node:
+                    _w = _node['i'][i]['w'].input(plug=True)
                     if isinstance(_w, mx.Plug):
-                        with mx.DGModifier() as md:
-                            md.disconnect(_w, _add['i'][i]['w'])
-                    else:
-                        _w = _add['i'][i]['w'].read()
+                        # Poids dynamique sur la branche : on évite de fusionner
+                        can_merge = False
+                        break
+                    branch_weights[i] = _node['i'][i]['w'].read()
 
-                    _m = _add['i'][i]['m'].input(plug=True)
-                    if isinstance(_m, mx.Plug):
-                        if _m.node() != node:
-                            inputs.append((_m, _w))
-                        with mx.DGModifier() as md:
-                            md.disconnect(_m, _add['i'][i]['m'])
+            if not can_merge:
+                continue
+
+            # collect upstream node entries
+            sub_inputs = []
+            for i in node['i'].array_indices:
+                _w = node['i'][i]['w'].input(plug=True)
+                if isinstance(_w, mx.Plug):
+                    with mx.DGModifier() as md:
+                        md.disconnect(_w, node['i'][i]['w'])
+                else:
+                    _w = node['i'][i]['w'].read()
+
+                _m = node['i'][i]['m'].input(plug=True)
+                if isinstance(_m, mx.Plug):
+                    with mx.DGModifier() as md:
+                        md.disconnect(_m, node['i'][i]['m'])
+                else:
+                    _m = node['i'][i]['m'].as_matrix()
+
+                sub_inputs.append((_m, _w))
+                node['i'][i]['w'] = 0
+                node['i'][i]['m'] = mx.Matrix4()
+
+            # rebuild target entries and scale upstream weights
+            inputs = []
+            for i in _node['i'].array_indices:
+                _w = _node['i'][i]['w'].input(plug=True)
+                if isinstance(_w, mx.Plug):
+                    with mx.DGModifier() as md:
+                        md.disconnect(_w, _node['i'][i]['w'])
+                else:
+                    _w = _node['i'][i]['w'].read()
+
+                _m = _node['i'][i]['m'].input(plug=True)
+                if isinstance(_m, mx.Plug):
+                    with mx.DGModifier() as md:
+                        md.disconnect(_m, _node['i'][i]['m'])
+
+                    if _m.node() == node:
+                        bw = branch_weights[i]
+                        for sub_m, sub_w in sub_inputs:
+                            if isinstance(sub_w, mx.Plug):
+                                if bw == 1.0:
+                                    inputs.append((sub_m, sub_w))
+                                else:
+                                    # Multiplier le plug de poids par la constante bw
+                                    with mx.DGModifier() as md:
+                                        mdl = md.create_node(mx.tMultDoubleLinear, name='_mul#')
+                                        md.connect(sub_w, mdl['input1'])
+                                    mdl['input2'] = bw
+                                    inputs.append((sub_m, mdl['o']))
+                            else:
+                                inputs.append((sub_m, sub_w * bw))
                     else:
-                        _m = _add['i'][i]['m'].as_matrix()
                         inputs.append((_m, _w))
-                    _add['i'][i]['w'] = 1
-                    _add['i'][i]['m'] = mx.Matrix4()
+                else:
+                    _m = _node['i'][i]['m'].as_matrix()
+                    inputs.append((_m, _w))
 
-            # merge
-            for i, v in enumerate(inputs):
-                m, w = v
+                _node['i'][i]['w'] = 0
+                _node['i'][i]['m'] = mx.Matrix4()
+
+            # apply merged entries
+            for i, (m, w) in enumerate(inputs):
                 if isinstance(m, mx.Plug):
                     with mx.DGModifier() as md:
                         md.connect(m, _node['i'][i]['m'])
@@ -994,7 +1071,7 @@ class ExpressionParser(_ExpressionParser):
             if _node not in nodes:
                 continue
 
-            # get inputs
+            # collect inputs
             inputs = []
             for _add in (node, _node):
                 for i in _add['input3D'].array_indices:
@@ -1020,7 +1097,7 @@ class ExpressionParser(_ExpressionParser):
                         inputs.append(_i)
                     plug.write((0, 0, 0))
 
-            # merge
+            # apply merged inputs
             for i, v in enumerate(inputs):
                 if isinstance(v, mx.Plug):
                     with mx.DGModifier() as md:
@@ -1092,6 +1169,9 @@ class ExpressionParser(_ExpressionParser):
             if not isinstance(v2, (mx.Plug, mx.Matrix4)):
                 v2 = self.matrix(*v2)
 
+            if not isinstance(v1, mx.Plug) and not isinstance(v2, mx.Plug):
+                return mx.Matrix4(v1 + v2)
+
             with mx.DGModifier() as md:
                 node = md.create_node(mx.tWtAddMatrix, name='_add_xfo#')
 
@@ -1101,6 +1181,7 @@ class ExpressionParser(_ExpressionParser):
                         md.connect(v, node['i'][i]['m'])
                     else:
                         node['i'][i]['m'] = v
+                    node['i'][i]['w'] = 1.0
 
             return node['o']
 
@@ -1136,10 +1217,52 @@ class ExpressionParser(_ExpressionParser):
 
             return node['output3D']
 
+        # quat - quat
+        if self.is_quat(v1) and self.is_quat(v2):
+            with mx.DGModifier() as md:
+                node = md.create_node('quatSub', name='_sub_quat#')
+
+            with mx.DGModifier() as md:
+                for i, v in zip((1, 2), (v1, v2)):
+                    if isinstance(v, mx.Plug):
+                        md.connect(v, node['input{}Quat'.format(i)])
+                    else:
+                        for vc, dim in zip(v, 'XYZW'):
+                            plug = node['input{}Quat{}'.format(i, dim)]
+                            if isinstance(vc, mx.Plug):
+                                md.connect(vc, plug)
+                            else:
+                                md.set_attr(plug, vc)
+
+            return node['outputQuat']
+
+        # matrix - matrix
+        if self.is_matrix(v1) and self.is_matrix(v2):
+            if not isinstance(v1, (mx.Plug, mx.Matrix4)):
+                v1 = self.matrix(*v1)
+            if not isinstance(v2, (mx.Plug, mx.Matrix4)):
+                v2 = self.matrix(*v2)
+
+            if not isinstance(v1, mx.Plug) and not isinstance(v2, mx.Plug):
+                return mx.Matrix4(v1 - v2)
+
+            with mx.DGModifier() as md:
+                node = md.create_node(mx.tWtAddMatrix, name='_sub_xfo#')
+
+            with mx.DGModifier() as md:
+                for i, v, w in zip((0, 1), (v1, v2), (1.0, -1.0)):
+                    if isinstance(v, mx.Plug):
+                        md.connect(v, node['i'][i]['m'])
+                    else:
+                        node['i'][i]['m'] = v
+                    node['i'][i]['w'] = w
+
+            return node['o']
+
         # invalid
         log.warning('input1: {}, {}'.format(type(v1), v1))
         log.warning('input2: {}, {}'.format(type(v2), v2))
-        raise TypeError('substract: invalid inputs')
+        raise TypeError('subtract: invalid inputs')
 
     def multiply(self, v1, v2):
 
@@ -1158,7 +1281,7 @@ class ExpressionParser(_ExpressionParser):
         if _v1 and _v2:
             return self.dot(v1, v2, check=False)
 
-        # scalar * vector
+        # scalar * vector (commutative)
         if _s2 and _v1:
             v1, v2 = v2, v1
             _s1, _v2 = _s2, _v1
@@ -1208,6 +1331,13 @@ class ExpressionParser(_ExpressionParser):
         _m1 = self.is_matrix(v1)
         _m2 = self.is_matrix(v2)
         if _m1 and _m2:
+            if not isinstance(v1, (mx.Plug, mx.Matrix4)):
+                v1 = self.matrix(*v1)
+            if not isinstance(v2, (mx.Plug, mx.Matrix4)):
+                v2 = self.matrix(*v2)
+
+            if not isinstance(v1, mx.Plug) and not isinstance(v2, mx.Plug):
+                return v1 * v2
 
             with mx.DGModifier() as md:
                 node = md.create_node(mx.tMultMatrix, name='_mmx#')
@@ -1221,7 +1351,7 @@ class ExpressionParser(_ExpressionParser):
 
             return node['o']
 
-        # scalar * matrix
+        # scalar * matrix (commutative)
         if _m1 and _s2:
             v1, v2 = v2, v1
             _s1, _m2 = _m1, _s2
@@ -1230,24 +1360,26 @@ class ExpressionParser(_ExpressionParser):
             if not isinstance(v2, (mx.Plug, mx.Matrix4)):
                 v2 = self.matrix(*v2)
 
+            if not isinstance(v1, mx.Plug) and not isinstance(v2, mx.Plug):
+                return v1 * v2
+
             with mx.DGModifier() as md:
                 node = md.create_node(mx.tWtAddMatrix, name='_weight_xfo#')
 
             with mx.DGModifier() as md:
-                i = 0
                 if isinstance(v1, mx.Plug):
-                    md.connect(v1, node['i'][i]['w'])
+                    md.connect(v1, node['i'][0]['w'])
                 else:
-                    node['i'][i]['w'] = v1  # unlikely
+                    node['i'][0]['w'] = v1
 
                 if isinstance(v2, mx.Plug):
-                    md.connect(v2, node['i'][i]['m'])
+                    md.connect(v2, node['i'][0]['m'])
                 else:
-                    node['i'][i]['m'] = v2
+                    node['i'][0]['m'] = v2
 
             return node['o']
 
-        # matrix * vector
+        # matrix * vector (direction product, ignores translation)
         if _m1 and _v2:
             with mx.DGModifier() as md:
                 node = md.create_node(mx.tVectorProduct, name='_mult_dir#')
@@ -1263,7 +1395,7 @@ class ExpressionParser(_ExpressionParser):
                     node['matrix'] = v1
 
                 if isinstance(v2, mx.Plug):
-                    md.connect(v2, node[''])
+                    md.connect(v2, node['input1'])
                 else:
                     for vc, dim in zip(v2, 'XYZ'):
                         if isinstance(vc, mx.Plug):
@@ -1282,9 +1414,11 @@ class ExpressionParser(_ExpressionParser):
 
         # scalar ^ scalar
         if self.is_scalar(v1) and self.is_scalar(v2):
-            return connect_power(v1, v2)
+            if isinstance(v1, mx.Plug) or isinstance(v2, mx.Plug):
+                return connect_power(v1, v2)
+            return v1 ** v2
 
-        # vector ^ vector
+        # vector ^ vector (cross)
         if self.is_vector(v1) and self.is_vector(v2):
             return self.cross(v1, v2, check=False)
 
@@ -1309,16 +1443,17 @@ class ExpressionParser(_ExpressionParser):
 
         # matrix
         if self.is_matrix(v):
+            if not isinstance(v, (mx.Plug, mx.Matrix4)):
+                v = self.matrix(*v)
+
+            if not isinstance(v, mx.Plug):
+                return v.inverse()
+
             with mx.DGModifier() as md:
                 node = md.create_node(mx.tInverseMatrix, name='_imx#')
 
             with mx.DGModifier() as md:
-                if not isinstance(v, (mx.Plug, mx.Matrix4)):
-                    v = self.matrix(*v)
-                if isinstance(v, mx.Plug):
-                    md.connect(v, node['inputMatrix'])
-                else:
-                    node['inputMatrix'] = v
+                md.connect(v, node['inputMatrix'])
 
             return node['outputMatrix']
 
@@ -1352,19 +1487,17 @@ class ExpressionParser(_ExpressionParser):
         if _s1 and _s2:
             return connect_div(v1, v2)
 
-        # vector / scalar
         _v1 = self.is_vector(v1)
         _v2 = self.is_vector(v2)
 
-        if _v2 and _s1:
-            v1, v2 = v2, v1
-            _v1, _s2 = _v2, _s1
-
+        # vector / scalar
         if _v1 and _s2:
             with mx.DGModifier() as md:
                 div = md.create_node(mx.tMultiplyDivide, name='_div#')
 
             with mx.DGModifier() as md:
+                md.set_attr(div['op'], 2)
+
                 if isinstance(v1, mx.Plug):
                     md.connect(v1, div['input1'])
                 else:
@@ -1382,13 +1515,42 @@ class ExpressionParser(_ExpressionParser):
 
             return div['output']
 
+        # scalar / vector (component-wise)
+        if _s1 and _v2:
+            with mx.DGModifier() as md:
+                div = md.create_node(mx.tMultiplyDivide, name='_div#')
+
+            with mx.DGModifier() as md:
+                md.set_attr(div['op'], 2)
+
+                if isinstance(v1, mx.Plug):
+                    [md.connect(v1, div['input1' + dim]) for dim in 'XYZ']
+                else:
+                    [md.set_attr(div['input1' + dim], v1) for dim in 'XYZ']
+
+                if isinstance(v2, mx.Plug):
+                    md.connect(v2, div['input2'])
+                else:
+                    for vc, dim in zip(v2, 'XYZ'):
+                        plug = div['input2' + dim]
+                        if isinstance(vc, mx.Plug):
+                            md.connect(vc, plug)
+                        else:
+                            md.set_attr(plug, vc)
+
+            return div['output']
+
         # 1/matrix
-        if v1 == 1 and self.is_matrix(v2):
+        if _s1 and v1 == 1 and self.is_matrix(v2):
             return self.inverse(v2)
 
         # 1/quat
-        if v1 == 1 and self.is_quat(v2):
+        if _s1 and v1 == 1 and self.is_quat(v2):
             return self.inverse(v2)
+
+        # matrix / scalar
+        if self.is_matrix(v1) and _s2:
+            return self.multiply(self.inverse(v2), v1)
 
         # invalid
         log.warning('input1: {}, {}'.format(type(v1), v1))

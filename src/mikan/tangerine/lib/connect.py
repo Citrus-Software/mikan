@@ -604,6 +604,7 @@ class ExpressionParser(_ExpressionParser):
                 raise TypeError('invalid destination plug type')
 
     def add(self, v1, v2):
+
         # scalar + scalar
         if self.is_scalar(v1) and self.is_scalar(v2):
             return connect_add(v1, v2, parent=self.container)
@@ -617,8 +618,10 @@ class ExpressionParser(_ExpressionParser):
 
         # quat + quat
         if self.is_quat(v1) and self.is_quat(v2):
-            # TODO: add quat
-            pass
+            node = kl.AddQuatf(self.container, '_add_quat')
+            self.connect_quat(v1, node.input1)
+            self.connect_quat(v2, node.input2)
+            return node.output
 
         # matrix + matrix
         if self.is_matrix(v1) and self.is_matrix(v2):
@@ -626,6 +629,9 @@ class ExpressionParser(_ExpressionParser):
                 v1 = self.matrix(*v1)
             if not kl.is_plug(v2) and not isinstance(v2, M44f):
                 v2 = self.matrix(*v2)
+
+            if not kl.is_plug(v1) and not kl.is_plug(v2):
+                return v1 + v2
 
             node = kl.AddM44f(self.container, '_add_xfo')
 
@@ -644,6 +650,7 @@ class ExpressionParser(_ExpressionParser):
         raise TypeError('add: invalid inputs')
 
     def subtract(self, v1, v2):
+
         # scalar - scalar
         if self.is_scalar(v1) and self.is_scalar(v2):
             return connect_sub(v1, v2, parent=self.container)
@@ -653,10 +660,23 @@ class ExpressionParser(_ExpressionParser):
             neg = self.multiply(-1, v2)
             return self.add(v1, neg)
 
+        # quat - quat
+        if self.is_quat(v1) and self.is_quat(v2):
+            node = kl.AddQuatf(self.container, '_sub_quat')
+            self.connect_quat(v1, node.input1)
+            self.connect_quat(v2, node.input2)
+            node.weight2.set_value(-1.0)
+            return node.output
+
+        # matrix - matrix
+        if self.is_matrix(v1) and self.is_matrix(v2):
+            neg = self.multiply(-1.0, v2)
+            return self.add(v1, neg)
+
         # invalid
         log.warning('input1: {}, {}'.format(type(v1), v1))
         log.warning('input2: {}, {}'.format(type(v2), v2))
-        raise TypeError('substract: invalid inputs')
+        raise TypeError('subtract: invalid inputs')
 
     def multiply(self, v1, v2):
 
@@ -675,7 +695,7 @@ class ExpressionParser(_ExpressionParser):
         if _v1 and _v2:
             return self.dot(v1, v2, check=False)
 
-        # scalar * vector
+        # scalar * vector (commutative)
         if _s2 and _v1:
             v1, v2 = v2, v1
             _s1, _v2 = _s2, _v1
@@ -691,53 +711,83 @@ class ExpressionParser(_ExpressionParser):
             self.connect_vector(v2, node.vector_in)
             return node.vector_out
 
+        # quaternions
+        _q1 = self.is_quat(v1)
+        _q2 = self.is_quat(v2)
+
         # quat * quat
-        if self.is_quat(v1) and self.is_quat(v2):
-            # TODO: mult quat
-            pass
+        if _q1 and _q2:
+            node = kl.MultQuatf(self.container, '_mult_quat')
+            self.connect_quat(v1, node.input[0])
+            self.connect_quat(v2, node.input[1])
+            return node.output
+
+        # scalar * quat (commutative)
+        if _q1 and _s2:
+            v1, v2 = v2, v1
+            _s1, _q2 = _q1, _s2
+
+        if _s1 and _q2:
+            node = kl.ScaleQuatf(self.container, '_scale_quat')
+
+            if kl.is_plug(v1):
+                safe_connect(v1, node.scalar_in)
+            else:
+                node.scalar_in.set_value(v1)
+
+            self.connect_quat(v2, node.quat_in)
+            return node.quat_out
 
         # matrix * matrix
         _m1 = self.is_matrix(v1)
         _m2 = self.is_matrix(v2)
         if _m1 and _m2:
+            if not kl.is_plug(v1) and not isinstance(v1, M44f):
+                v1 = self.matrix(*v1)
+            if not kl.is_plug(v2) and not isinstance(v2, M44f):
+                v2 = self.matrix(*v2)
+
+            if not kl.is_plug(v1) and not kl.is_plug(v2):
+                return v1 * v2
+
             node = kl.MultM44f(self.container, '_mmx')
 
             for i, v in zip((0, 1), (v1, v2)):
                 _plug = node.input[i]
                 if kl.is_plug(v):
                     _plug.connect(v)
-                elif isinstance(v, M44f):
-                    _plug.set_value(v)
                 else:
-                    v = self.matrix(*v)
                     _plug.set_value(v)
 
             return node.output
 
-        # scalar * matrix
+        # scalar * matrix (commutative)
         if _m1 and _s2:
             v1, v2 = v2, v1
             _s1, _m2 = _m1, _s2
 
         if _s1 and _m2:
+            if not kl.is_plug(v2) and not isinstance(v2, M44f):
+                v2 = self.matrix(*v2)
+
+            if not kl.is_plug(v1) and not kl.is_plug(v2):
+                return v2 * v1
+
             node = kl.ScalarM44f(self.container, '_scale_xfo')
 
             if kl.is_plug(v1):
-                node.matrix_in.connect(v1)
+                safe_connect(v1, node.scalar_in)
             else:
                 node.scalar_in.set_value(v1)
 
             if kl.is_plug(v2):
                 node.matrix_in.connect(v2)
-            elif isinstance(v2, M44f):
-                node.matrix_in.set_value(v2)
             else:
-                v2 = self.matrix(*v2)
                 node.matrix_in.set_value(v2)
 
             return node.matrix_out
 
-        # matrix * vector
+        # matrix * vector (direction product, ignores translation)
         if _m1 and _v2:
             node = kl.MultDir(self.container, '_mult_dir')
 
@@ -767,9 +817,11 @@ class ExpressionParser(_ExpressionParser):
 
         # scalar ^ scalar
         if self.is_scalar(v1) and self.is_scalar(v2):
-            return connect_power(v1, v2, parent=self.container)
+            if kl.is_plug(v1) or kl.is_plug(v2):
+                return connect_power(v1, v2, parent=self.container)
+            return v1 ** v2
 
-        # vector ^ vector
+        # vector ^ vector (cross)
         if self.is_vector(v1) and self.is_vector(v2):
             return self.cross(v1, v2, check=False)
 
@@ -794,22 +846,21 @@ class ExpressionParser(_ExpressionParser):
 
         # matrix
         if self.is_matrix(v):
-            node = kl.InverseM44f(self.container, '_imx')
-
-            if kl.is_plug(v):
-                node.input.connect(v)
-            elif isinstance(v, M44f):
-                node.input.set_value(v)
-            else:
+            if not kl.is_plug(v) and not isinstance(v, M44f):
                 v = self.matrix(*v)
-                node.input.set_value(v)
 
+            if not kl.is_plug(v):
+                return v.inverse()
+
+            node = kl.InverseM44f(self.container, '_imx')
+            node.input.connect(v)
             return node.output
 
         # quaternion
         if self.is_quat(v):
-            # TODO: inverse quat
-            pass
+            node = kl.InverseQuatf(self.container, '_inverse_quat')
+            self.connect_quat(v, node.input)
+            return node.output
 
         # invalid
         log.warning('input: {}, {}'.format(type(v), v))
@@ -824,25 +875,33 @@ class ExpressionParser(_ExpressionParser):
         if _s1 and _s2:
             return connect_div(v1, v2, parent=self.container)
 
-        # vector / scalar
         _v1 = self.is_vector(v1)
         _v2 = self.is_vector(v2)
 
-        if _v2 and _s1:
-            v1, v2 = v2, v1
-            _v1, _s2 = _v2, _s1
-
+        # vector / scalar
         if _v1 and _s2:
-            v2 = self.divide(1, v2)
-            return self.multiply(v2, v1)
+            return self.multiply(self.inverse(v2), v1)
 
-        # 1/matrix
-        if v1 == 1 and self.is_matrix(v2):
+        # scalar / vector (component-wise)
+        if _s1 and _v2 and not kl.is_plug(v2):
+            comps = [connect_div(v1, vc, parent=self.container) for vc in v2]
+            return self.vector(*comps)
+
+        # 1 / matrix
+        if _s1 and v1 == 1 and self.is_matrix(v2):
             return self.inverse(v2)
 
-        # 1/quat
-        if v1 == 1 and self.is_quat(v2):
+        # 1 / quat
+        if _s1 and v1 == 1 and self.is_quat(v2):
             return self.inverse(v2)
+
+        # matrix / scalar
+        if self.is_matrix(v1) and _s2:
+            return self.multiply(self.inverse(v2), v1)
+
+        # quat / scalar
+        if self.is_quat(v1) and _s2:
+            return self.multiply(self.inverse(v2), v1)
 
         # invalid
         log.warning('input1: {}, {}'.format(type(v1), v1))
@@ -1581,8 +1640,11 @@ class ExpressionParser(_ExpressionParser):
         elif len(args) == 2 and self.is_euler(args):
             e, ro = args
 
+            # evaluate constant euler directly
+            if isinstance(e, V3f) and not kl.is_plug(ro):
+                return kl.EulerToQuatf.eval_quat(e, ro)
             if isinstance(e, (list, tuple)) and not any(map(kl.is_plug, e)) and not kl.is_plug(ro):
-                return Quatf()
+                return kl.EulerToQuatf.eval_quat(V3f(*e), ro)
 
             node = kl.EulerToQuatf(self.container, '_quat')
 
@@ -1620,10 +1682,19 @@ class ExpressionParser(_ExpressionParser):
         elif len(args) == 1 and self.is_matrix(args[0]):
             xfo = args[0]
 
-            # TODO
-            # if kl.is_plug(xfo):
-            #     srt = kl.TransformToSRTNode
-            #     node = kl.EulerToQuatf
+            if not kl.is_plug(xfo) and not isinstance(xfo, M44f):
+                xfo = self.matrix(*xfo)
+
+            if not kl.is_plug(xfo):
+                return kl.M44fToQuatf.eval_quat(xfo)
+
+            node = kl.M44fToQuatf(self.container, '_quat')
+            node.transform.connect(xfo)
+            return node.quat
+
+        # invalid
+        log.warning('args: {}'.format(args))
+        raise TypeError('quaternion: invalid inputs')
 
     def transform(self, t, r, s):
         # check
@@ -1987,6 +2058,23 @@ class ExpressionParser(_ExpressionParser):
             else:
                 if not isinstance(src, V3f):
                     src = V3f(*src)
+                dst.set_value(src)
+
+    def connect_quat(self, src, dst):
+        if kl.is_plug(src):
+            dst.connect(src)
+        else:
+            if any(map(kl.is_plug, src)):
+                quat = kl.FloatToQuatf(dst.get_node(), dst.get_name())
+                dst.connect(quat.quat)
+                for i, v in zip(('i', 'j', 'k', 'r'), src):
+                    if kl.is_plug(v):
+                        safe_connect(v, quat.get_plug(i))
+                    else:
+                        quat.get_plug(i).set_value(v)
+            else:
+                if not isinstance(src, Quatf):
+                    src = Quatf(*src)
                 dst.set_value(src)
 
     def switch(self, *args):
