@@ -35,6 +35,7 @@ class ExpressionParser(object):
         self.expr_stack = []
         self.assignment_stack = []
         self.expression_string = None
+        self.locals = {}
         self.results = None
         self.container = None
         self.created_nodes = {}
@@ -173,6 +174,7 @@ class ExpressionParser(object):
         del self.expr_stack[:]
         del self.assignment_stack[:]
         self.expression_string = None
+        self.locals.clear()
         self.results = None
         self.container = None
         self.created_nodes.clear()
@@ -196,12 +198,19 @@ class ExpressionParser(object):
                 v = tuple(v)
             self._reverse_kwargs[v] = k
 
-        # expression
+        # parse and evaluate line by line
         self.expression_string = expression_string
-        self.results = self.bnf.parseString(expression_string, True)
-        stack = self.expr_stack[:] + self.assignment_stack[:]
-        stack = self.fix_unary_stack(stack)
-        result = self.evaluate_stack(stack)
+        statements = self._split_statements(expression_string)
+
+        result = None
+        for stmt in statements:
+            del self.expr_stack[:]
+            del self.assignment_stack[:]
+
+            self.results = self.bnf.parseString(stmt, True)
+            stack = self.expr_stack[:] + self.assignment_stack[:]
+            stack = self.fix_unary_stack(stack)
+            result = self.evaluate_stack(stack)
 
         if self.connect:
             return self.optimize(result)
@@ -211,6 +220,19 @@ class ExpressionParser(object):
             if k not in self.parsed_kw['invalid'] and k not in self.parsed_kw['connected']:
                 self.parsed_kw['unused'].append(k)
         return self.parsed_kw
+
+    def _split_statements(self, expression_string):
+        statements = []
+        for raw_line in expression_string.splitlines():
+            # strip inline comments (# or //)
+            line = raw_line.split('#', 1)[0].split('//', 1)[0].strip()
+            if not line:
+                continue
+            for stmt in line.split(';'):
+                stmt = stmt.strip()
+                if stmt:
+                    statements.append(stmt)
+        return statements
 
     def push_first(self, tokens):
         self.expr_stack.append(tokens[0])
@@ -312,6 +334,10 @@ class ExpressionParser(object):
             return self.get_op_result(op, self.fn[op], *args)
 
         elif op[0].isalpha():
+            # check local variables first
+            if op in self.locals:
+                return self.locals[op]
+
             value = self.kwargs.get(op)
             if value is None:
                 if self.connect:
@@ -326,10 +352,19 @@ class ExpressionParser(object):
             return op
 
         elif op == '=':
-            destination = self.evaluate_stack(s)
+            # pop destination identifier name directly before resolving it
+            dest_name = s.pop()
             source = self.evaluate_stack(s)
-            if self.connect:
-                self.equal(source, destination)
+
+            if dest_name in self.kwargs:
+                self.parsed_kw['connected'].add(dest_name)
+                if self.connect:
+                    self.equal(source, self.kwargs[dest_name])
+                return self.kwargs[dest_name]
+            else:
+                # store intermediate local variable (or sentinel in dry mode)
+                self.locals[dest_name] = source if self.connect else True
+                return source
 
         elif re_is_int.match(op):
             return int(op)
