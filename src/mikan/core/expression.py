@@ -236,11 +236,9 @@ class ExpressionParser(object):
             self.assignment_stack.append(t)
 
     def push_unary_minus(self, tokens):
-        for i, t in enumerate(tokens):
-            if t == '-':
-                self.expr_stack.append('!neg')
-            else:
-                break
+        neg = sum(1 for t in tokens if t == '-') % 2
+        if neg:
+            self.expr_stack.append('!neg')
 
     def push_unary_not(self, tokens):
         for i, t in enumerate(tokens):
@@ -266,9 +264,9 @@ class ExpressionParser(object):
                 new_stack.append(s)
             else:
                 v = new_stack[-1]
-                if re_is_int.match(v):
+                if isinstance(v, str) and re_is_int.match(v):
                     new_stack[-1] = str(-int(v))
-                elif re_is_float.match(v):
+                elif isinstance(v, str) and re_is_float.match(v):
                     new_stack[-1] = str(-float(v))
                 else:
                     new_stack.append(s)
