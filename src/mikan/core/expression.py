@@ -33,6 +33,7 @@ class ExpressionParser(object):
         self.parsed_kw = {'connected': set(), 'invalid': set(), 'unused': []}
 
         self.expr_stack = []
+        self.statements_stack = []
         self.assignment_stack = []
         self.expression_string = None
         self.locals = {}
@@ -129,8 +130,10 @@ class ExpressionParser(object):
             lambda t: t.insert(0, ('!list', len(t[0])))
         )
 
+        var_ref = var_id + ~pp.FollowedBy(assignment_op + ~pp.FollowedBy(assignment_op))
+
         atom = (
-                (fn_call | list_literal | float_literal | constants | var_id).setParseAction(self.push_first)
+                (fn_call | list_literal | float_literal | constants | var_ref).setParseAction(self.push_first)
                 | pp.Group(l_par + expr + r_par)
         )
 
@@ -162,7 +165,14 @@ class ExpressionParser(object):
         expr <<= ternary | _expr  # ternary recursion
 
         assignment = var_id + assignment_op + ~pp.FollowedBy(assignment_op)
-        self.bnf = pp.Optional(assignment).setParseAction(self.push_last) + expr
+
+        statement = (
+                pp.Optional(assignment).setParseAction(self.push_last)
+                + expr
+                + pp.Suppress(pp.Optional(';'))
+        ).setParseAction(self.push_statement)
+
+        self.bnf = pp.OneOrMore(statement)
 
     def clear(self):
         self.kwargs.clear()
@@ -173,6 +183,7 @@ class ExpressionParser(object):
 
         del self.expr_stack[:]
         del self.assignment_stack[:]
+        del self.statements_stack[:]
         self.expression_string = None
         self.locals.clear()
         self.results = None
@@ -198,41 +209,24 @@ class ExpressionParser(object):
                 v = tuple(v)
             self._reverse_kwargs[v] = k
 
-        # parse and evaluate line by line
-        self.expression_string = expression_string
-        statements = self._split_statements(expression_string)
+            # parse all statements into RPN stacks
+            self.expression_string = expression_string
+            self.results = self.bnf.parseString(expression_string, True)
 
-        result = None
-        for stmt in statements:
-            del self.expr_stack[:]
-            del self.assignment_stack[:]
+            # evaluate sequentially
+            result = None
+            for stack in self.statements_stack:
+                stack = self.fix_unary_stack(stack)
+                result = self.evaluate_stack(stack)
 
-            self.results = self.bnf.parseString(stmt, True)
-            stack = self.expr_stack[:] + self.assignment_stack[:]
-            stack = self.fix_unary_stack(stack)
-            result = self.evaluate_stack(stack)
-
-        if self.connect:
-            return self.optimize(result)
+            if self.connect:
+                return self.optimize(result)
 
         # dry mode
         for k, v in kw.items():
             if k not in self.parsed_kw['invalid'] and k not in self.parsed_kw['connected']:
                 self.parsed_kw['unused'].append(k)
         return self.parsed_kw
-
-    def _split_statements(self, expression_string):
-        statements = []
-        for raw_line in expression_string.splitlines():
-            # strip inline comments (# or //)
-            line = raw_line.split('#', 1)[0].split('//', 1)[0].strip()
-            if not line:
-                continue
-            for stmt in line.split(';'):
-                stmt = stmt.strip()
-                if stmt:
-                    statements.append(stmt)
-        return statements
 
     def push_first(self, tokens):
         self.expr_stack.append(tokens[0])
@@ -258,6 +252,12 @@ class ExpressionParser(object):
     def push_component(self, tokens):
         tokens[0] = ('.', tokens[0])
         self.expr_stack.append(tokens[0])
+
+    def push_statement(self, tokens):
+        stack = self.expr_stack[:] + self.assignment_stack[:]
+        del self.expr_stack[:]
+        del self.assignment_stack[:]
+        self.statements_stack.append(stack)
 
     def fix_unary_stack(self, stack):
         new_stack = []
