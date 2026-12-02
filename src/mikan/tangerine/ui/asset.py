@@ -803,6 +803,13 @@ class AssetMenu:
         start = doc.range_start_frame if doc.range_start_frame > doc.start_frame else int(-2 ** 31)
         end = doc.range_end_frame if doc.range_end_frame < doc.end_frame else int(2 ** 31 - 1)
 
+        try:
+            if doc.is_key_tool_active():
+                start = doc.key_tool_start
+                end = doc.key_tool_end
+        except AttributeError:
+            pass  # prior to Tangerine 1.8.6
+
         for plug, value, src_plug, _ in ctrl.get_mirror_cmds(direction, useless_frame, plug_filter=plug_filter):
             res = get_animated_target(plug, doc, start, end)
             layer_adapt_value = None
