@@ -4,7 +4,7 @@ import yaml
 from copy import deepcopy
 
 import meta_nodal_py as kl
-from gemini.meta_nodal import connect_add
+from gemini.meta_nodal import connect_add, connect_mult
 
 from mikan.core import abstract
 from mikan.core.logger import create_logger
@@ -549,21 +549,19 @@ class Deformer(abstract.Deformer):
 
         # other nodes
         if isinstance(dfm, kl.AnimatedGeometryReader):
-            if hook in {'frame', 'time'}:
-                time_plug = dfm.get_dynamic_plug('time')
-                if time_plug is None:
-                    # rig custom time
-                    dfm.hold.set_value(True)
-                    time_plug = add_plug(dfm, 'time', float)
+            if hook in {'frame', 'time', 'offset'}:
+                # patch offset
+                if dfm.get_dynamic_plug('time') is None:
+                    dfm.hold.set_value(False)
+                    add_plug(dfm, 'time', float)
                     add_plug(dfm, '_offset', float)
-                    connect_add(dfm.time, dfm._offset, dfm.offset)
-                return time_plug
 
-            elif hook == 'offset':
-                time_plug = dfm.get_dynamic_plug('time')
-                if time_plug is None:
-                    return dfm.offset
-                else:
+                    _inv = connect_mult(dfm._offset, -1)
+                    connect_add(dfm.time, _inv, dfm.offset)
+
+                if hook in {'frame', 'time'}:
+                    return dfm.time
+                elif hook == 'offset':
                     return dfm._offset
 
             elif hook == 'speed':

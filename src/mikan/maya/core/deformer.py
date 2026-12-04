@@ -1280,17 +1280,7 @@ class Deformer(abstract.Deformer):
                 return dfm['time']
 
             elif hook == 'offset':
-                if '_offset' not in dfm or dfm['_offset'].input() is None:
-                    rev = mx.create_node(mx.tMultDoubleLinear, name='_rev#')
-                    rev['input2'] = -1
-                    rev['output'] >> dfm['offset']
-                    if '_offset' not in dfm:
-                        dfm.add_attr(mx.Message('_offset'))
-                    rev['message'] >> dfm['_offset']
-                else:
-                    rev = dfm['_offset'].input()
-
-                return rev['input1']
+                return dfm['offset']
 
             elif hook == 'speed':
                 return dfm['speed']
