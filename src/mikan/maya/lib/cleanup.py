@@ -375,25 +375,34 @@ def label_skin_joints():
     if not skin:
         return
 
-    if len(skin) > 0:
-        for sk in skin:
-            if not sk or not sk.is_a(mx.tJoint):
-                continue
-            gem_id = Nodes.get_node_id(sk, find='::skin.')
-            tpl, sep, tag = gem_id.partition('::')
+    side_map = {'L': 1, 'R': 2}
 
-            for branch in tpl.split('.')[1:]:
-                if branch == 'L':
-                    sk['side'] = 1
-                    tpl = tpl.replace('.L', '', 1)
-                    break
-                if branch == 'R':
-                    sk['side'] = 2
-                    tpl = tpl.replace('.R', '', 1)
-                    break
+    for sk in skin:
+        if not sk or not sk.is_a(mx.tJoint):
+            continue
 
-            sk['type'] = 18  # other type
-            sk['otherType'] = tpl + sep + tag
+        gem_id = Nodes.get_node_id(sk, find='::skin.')
+        tpl, sep, tag = gem_id.partition('::')
+
+        tpl, side = _extract_side(tpl, side_map)
+        if side is None:
+            tag, side = _extract_side(tag, side_map)
+
+        if side is not None:
+            sk['side'] = side
+
+        sk['type'] = 18  # other type
+        sk['otherType'] = tpl + sep + tag
+
+
+def _extract_side(part, side_map):
+    tokens = part.split('.')
+    for i in range(1, len(tokens)):
+        if tokens[i] in side_map:
+            side = side_map[tokens[i]]
+            tokens.pop(i)
+            return '.'.join(tokens), side
+    return part, None
 
 
 # cleanup deformers ----------------------------------------------------------------------------------------------------
