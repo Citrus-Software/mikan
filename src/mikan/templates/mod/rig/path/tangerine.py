@@ -146,8 +146,13 @@ class Mod(mk.Mod):
             name = 'path_{}'.format(tpl.name)
         if 'name' in self.data:
             name = 'path_{}'.format(self.data['name'].replace('.', '_').replace(' ', '_'))
-        if not name[-1].isdigit():
-            name += '#'
+
+        sfx = self.get_template_id()
+        if '.' in sfx:
+            sfx = '_' + '_'.join(sfx.split('.')[1:])
+        else:
+            sfx = ''
+        name += sfx
 
         # build loop
         for node in nodes:
