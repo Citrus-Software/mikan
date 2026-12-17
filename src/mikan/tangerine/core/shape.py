@@ -147,6 +147,9 @@ class Shape(abstract.Shape):
             if shp.get_dynamic_plug('gem_color_ghost') and shp.gem_color_ghost.get_value():
                 Shape.set_shape_ghost(cv)
 
+            if shp.get_dynamic_plug('gem_color_xray') and shp.gem_color_xray.get_value():
+                Shape.set_shape_xray(cv)
+
     def move(self, target):
         if not isinstance(target, kl.SceneGraphNode):
             raise RuntimeError('target is not a valid transform')
@@ -211,9 +214,20 @@ class Shape(abstract.Shape):
     @staticmethod
     def set_shape_ghost(shp, state=True):
         shp.set_pickable(not state)
+
         plug = shp.get_dynamic_plug('gem_color_ghost')
         if not plug:
             plug = add_plug(shp, 'gem_color_ghost', bool)
+        plug.set_value(state)
+
+    @staticmethod
+    def set_shape_xray(shp, state=True):
+        v = kl.Geometry.Layer.Geometry if not state else kl.Geometry.Layer.OverGeometry
+        shp.layer_in.set_value(v)
+
+        plug = shp.get_dynamic_plug('gem_color_xray')
+        if not plug:
+            plug = add_plug(shp, 'gem_color_xray', bool)
         plug.set_value(state)
 
     @staticmethod

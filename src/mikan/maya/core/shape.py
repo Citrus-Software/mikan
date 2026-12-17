@@ -183,10 +183,17 @@ class Shape(abstract.Shape):
                 xfo2 = self.node['wim'][0].as_matrix()
                 Shape.transform_shape(shp_new, xfo1 * xfo2)
 
-            if 'gem_color' in shp:
-                Shape.set_shape_color(shp_new, Shape.get_shape_color(shp))
-            if 'gem_color_ghost' in shp and shp['gem_color_ghost'].read():
+            color = Shape.get_shape_color(shp)
+            if color:
+                Shape.set_shape_color(shp_new, color)
+
+            ghost = Shape.get_shape_ghost(shp)
+            if ghost:
                 Shape.set_shape_ghost(shp_new)
+
+            xray = Shape.get_shape_xray(shp)
+            if xray:
+                Shape.set_shape_xray(shp_new)
 
     def move(self, target):
         if not isinstance(target, mx.Node):
@@ -286,21 +293,21 @@ class Shape(abstract.Shape):
         if not isinstance(shp, mx.Node):
             shp = mx.encode(str(shp))
 
-        if 'gem_color' in shp:
-            return shp['gem_color'].read()
-
-        else:
+        if shp['overrideEnabled'].read():
             if 'overrideRGBColors' in shp and shp['overrideRGBColors'].read():
                 rgb = shp['overrideColorRGB'].read()
                 srgb = Shape.rgb_to_srgb(rgb)
-                Shape.set_shape_color(shp, srgb)
-                return srgb
-
-            if shp['overrideEnabled'].read():
+            else:
                 color_id = shp['overrideColor'].read()
                 srgb = Shape.maya_color_list[color_id]
-                Shape.set_shape_color(shp, srgb)
-                return srgb
+
+            color = Shape.rgb_to_hex(srgb)
+            if 'gem_color' not in shp or shp['gem_color'].read() != color:
+                Shape.set_shape_color(shp, color)
+            return color
+
+        if 'gem_color' in shp:
+            return shp['gem_color'].read()
 
     @staticmethod
     def set_shape_ghost(shp, state=True):
@@ -313,6 +320,21 @@ class Shape(abstract.Shape):
         if 'gem_color_ghost' not in shp:
             shp.add_attr(mx.Boolean('gem_color_ghost'))
         shp['gem_color_ghost'] = state
+
+    @staticmethod
+    def get_shape_ghost(shp):
+        if not isinstance(shp, mx.Node):
+            shp = mx.encode(str(shp))
+
+        if shp['template'].read():
+            if 'gem_color_ghost' not in shp or not shp['gem_color_ghost'].read():
+                Shape.set_shape_ghost(shp, True)
+            return True
+
+        if 'gem_color_ghost' in shp:
+            return bool(shp['gem_color_ghost'].read())
+
+        return False
 
     @staticmethod
     def set_shape_color_flip(shp, state=True):
@@ -340,6 +362,37 @@ class Shape(abstract.Shape):
         for shp in self.get_shapes():
             if 'gem_color' in shp:
                 return shp['gem_color'].read()
+
+    @staticmethod
+    def set_shape_xray(shp, state=True):
+        if not isinstance(shp, mx.Node):
+            shp = mx.encode(str(shp))
+
+        if 'alwaysDrawOnTop' not in shp:  # legacy
+            return
+
+        shp['alwaysDrawOnTop'] = state
+        if 'gem_color_xray' not in shp:
+            shp.add_attr(mx.Boolean('gem_color_xray'))
+        shp['gem_color_xray'] = state
+
+    @staticmethod
+    def get_shape_xray(shp):
+        if not isinstance(shp, mx.Node):
+            shp = mx.encode(str(shp))
+
+        if 'alwaysDrawOnTop' not in shp:  # legacy
+            return False
+
+        if shp['alwaysDrawOnTop'].read():
+            if 'gem_color_xray' not in shp or not shp['gem_color_xray'].read():
+                Shape.set_shape_xray(shp, True)
+            return True
+
+        if 'gem_color_xray' in shp:
+            return bool(shp['gem_color_xray'].read())
+
+        return False
 
     # geometry operations ----------------------------------------------------------------------------------------------
 
