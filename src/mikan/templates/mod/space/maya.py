@@ -69,7 +69,7 @@ class Mod(mk.Mod):
                 # attr name from target gem_id
                 gem_id = target['gem_id'].read().split(';')
 
-                for tag in ['space', 'hooks', 'ctrls', 'skin']:
+                for tag in ['space', 'hooks', 'ctrls', 'skin', 'j']:
                     for _id in gem_id:
                         if tag in _id:
                             _name = _id.split('::')[-1]
