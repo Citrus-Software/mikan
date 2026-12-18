@@ -921,7 +921,8 @@ class Template(mk.Template):
             n['c_clav']['auto_orient'] >> _px['w1']
 
             # cleanup vis
-            n['ao_clav'].hide()
+            for k in ('ao_clav', 'eff_clav', 'o_clav'):
+                n[k]['drawStyle'] = 2
 
     def build_reverse_lock(self):
         n = self.n
